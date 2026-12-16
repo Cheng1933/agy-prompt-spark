@@ -1,0 +1,9 @@
+{
+  "command": "node",
+  "args": [
+    "../../daemon.mjs"
+  ],
+  "restart_policy": "always",
+  "display_name": "Prompt Spark Daemon",
+  "description": "Zero-conflict CDP injector and model-aware LLM bridge for WorkBuddy-style prompt enhancement."
+}

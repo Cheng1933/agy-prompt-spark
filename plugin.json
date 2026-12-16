@@ -1,0 +1,6 @@
+{
+  "name": "agy-prompt-spark",
+  "displayName": "Prompt Spark",
+  "description": "WorkBuddy 原版风格输入框提示词增强插件：复刻高 PPI 非等边双星图标、原生 Flex 零侵入避让与顶部解耦浮标，内置多套风格模板、多模型思考提速与零轮询安全守护。",
+  "version": "2.3.0"
+}

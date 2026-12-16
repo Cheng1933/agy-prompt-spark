@@ -1,0 +1,14 @@
+# Local secrets & user runtime configuration (NEVER commit)
+config.json
+.config.*.tmp
+
+# Runtime daemon state & rotating logs
+.daemon.pid
+daemon.log
+daemon.log.*
+*.log
+
+# Node / OS artifacts
+node_modules/
+.DS_Store
+Thumbs.db
