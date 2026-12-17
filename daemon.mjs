@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Prompt Spark v2.3.0 — 零轮询事件驱动 CDP 守护进程（命名管道单实例锁 + 顶层主 Frame 执行上下文强鉴权 + 级联任务回收）
+// Prompt Spark v2.4.1 — 零轮询事件驱动紧凑堆 CDP 守护进程（命名管道单实例锁 + 顶层主 Frame 强鉴权 + Ctrl+R 导航自愈 + 空闲缓冲自动回收）
 import fs from 'node:fs';
 import module from 'node:module';
 import os from 'node:os';
@@ -33,7 +33,7 @@ const PID_FILE = path.join(PLUGIN_DIR, '.daemon.pid');
 const LOG_FILE = path.join(PLUGIN_DIR, 'daemon.log');
 const LOG_ROTATE_BYTES = 256 * 1024;
 export const BINDING_NAME = '__agyPromptSparkRpc';
-export const DAEMON_VERSION = '2.3.0';
+export const DAEMON_VERSION = '2.4.1';
 
 // ==================== 异步批量滚动日志（零热路径阻塞，保留 .1 历史归档） ====================
 let logDirReady = false;
@@ -305,7 +305,20 @@ let reconnectTimer = null;
 let fallbackScanTimer = null;
 let stopping = false;
 let cachedClientSource = '';
+let idleTrimTimer = null;
 let lastSelfConfigWriteAt = 0;
+
+function scheduleIdleMemoryTrim(delayMs = 3500) {
+  if (stopping) return;
+  if (idleTrimTimer) clearTimeout(idleTrimTimer);
+  idleTrimTimer = setTimeout(() => {
+    idleTrimTimer = null;
+    if (stopping || inflight.size > 0 || attachingTargets.size > 0) return;
+    cachedClientSource = '';
+    try { globalThis.gc?.(); } catch {}
+  }, delayMs);
+  idleTrimTimer.unref?.();
+}
 
 function loadClientSourceFromDisk() {
   try {
@@ -349,7 +362,7 @@ async function destroyClientInSession(entry) {
   await removeRegisteredDocScript(entry);
   await evalInSessionMain(
     entry,
-    'try { (window.__agyPromptSpark?.instance || window.__agyPromptSparkInstance)?.destroy?.(); } catch {}',
+    'try { window.__agyPromptSpark?.instance?.destroy?.(); } catch {}',
     2000
   ).catch(() => {});
 }
@@ -370,6 +383,7 @@ async function syncSessionClientState(entry) {
   const reg = await entry.cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: src }).catch(() => null);
   if (reg?.identifier) entry.scriptIdentifier = reg.identifier;
   await evalInSessionMain(entry, src, 8000);
+  scheduleIdleMemoryTrim();
 }
 
 // ==================== RPC 业务分发 ====================
@@ -383,7 +397,7 @@ async function handleRpcMessage(targetId, entry, rawPayload) {
 
   const reply = async (res) => {
     if (entry.cdp.closed) return;
-    const expr = `(window.__agyPromptSpark?.resolve || window.__agyPromptSparkResolve)?.(${id}, ${serializeForEval(res)})`;
+    const expr = `window.__agyPromptSpark?.resolve?.(${id}, ${serializeForEval(res)})`;
     await evalInSessionMain(entry, expr, 8000).catch((err) => {
       log(`RPC reply failed (id=${id} action=${action}): ${err?.message || err}`);
     });
@@ -414,7 +428,7 @@ async function handleRpcMessage(targetId, entry, rawPayload) {
         } else if (tid !== targetId) {
           void evalInSessionMain(
             other,
-            '(window.__agyPromptSpark?.instance || window.__agyPromptSparkInstance)?.refreshConfig?.()',
+            'window.__agyPromptSpark?.instance?.refreshConfig?.()',
             4000
           ).catch(() => {});
         }
@@ -475,6 +489,7 @@ async function handleRpcMessage(targetId, entry, rawPayload) {
         await reply(res);
       } finally {
         if (inflight.get(reqId)?.ctl === ctl) inflight.delete(reqId);
+        scheduleIdleMemoryTrim();
       }
       return;
     }
@@ -524,7 +539,7 @@ async function handleRpcMessage(targetId, entry, rawPayload) {
           signal: ctl.signal,
           onResult: (item) => {
             if (entry.cdp.closed) return;
-            const expr = `(window.__agyPromptSpark?.benchUpdate || window.__agyPromptSparkBenchUpdate)?.(${serializeForEval(reqId)}, ${serializeForEval(item)})`;
+            const expr = `window.__agyPromptSpark?.benchUpdate?.(${serializeForEval(reqId)}, ${serializeForEval(item)})`;
             void evalInSessionMain(entry, expr, 2000).catch(() => {});
           },
         });
@@ -532,6 +547,7 @@ async function handleRpcMessage(targetId, entry, rawPayload) {
         await reply({ ...res, requested: targets.length });
       } finally {
         if (inflight.get(reqId)?.ctl === ctl) inflight.delete(reqId);
+        scheduleIdleMemoryTrim();
       }
       return;
     }
@@ -557,7 +573,7 @@ async function handleRpcMessage(targetId, entry, rawPayload) {
         if (!phaseChanged && now - lastPushAt < 120) return;
         lastPushAt = now;
         if (info?.phase) lastPhase = info.phase;
-        const expr = `(window.__agyPromptSpark?.progress || window.__agyPromptSparkProgress)?.(${serializeForEval(reqId)}, ${serializeForEval(info)})`;
+        const expr = `window.__agyPromptSpark?.progress?.(${serializeForEval(reqId)}, ${serializeForEval(info)})`;
         void evalInSessionMain(entry, expr, 2000).catch(() => {});
       };
 
@@ -584,6 +600,7 @@ async function handleRpcMessage(targetId, entry, rawPayload) {
         await reply(res);
       } finally {
         if (inflight.get(reqId)?.ctl === ctl) inflight.delete(reqId);
+        scheduleIdleMemoryTrim();
       }
       return;
     }
@@ -628,6 +645,8 @@ async function attachTarget(target) {
       mainContextId: null,
       scriptIdentifier: '',
       initialSyncPending: true,
+      destroyedByTargetEvent: false,
+      recheckTimer: null,
       bindingPromise: null,
       contexts: new Map(), // contextId -> { frameId, isDefault }
       boundContexts: new Set(),
@@ -635,9 +654,21 @@ async function attachTarget(target) {
     sessions.set(target.id, entry);
 
     cdp.onClose = () => {
+      if (entry.recheckTimer) {
+        clearTimeout(entry.recheckTimer);
+        entry.recheckTimer = null;
+      }
       sessions.delete(target.id);
       const aborted = abortInflightForTarget(target.id, 'cdp_closed');
       if (aborted > 0) log(`Aborted ${aborted} inflight request(s) for closed target=${target.id}`);
+      if (!stopping && !entry.destroyedByTargetEvent) {
+        const t = setTimeout(() => {
+          if (!stopping && !sessions.has(target.id) && browserPort) {
+            void runFallbackListScan(browserPort);
+          }
+        }, 650);
+        t.unref?.();
+      }
     };
 
     cdp.on('Runtime.executionContextCreated', (params) => {
@@ -679,6 +710,26 @@ async function attachTarget(target) {
         }
       }
     });
+
+    const verifyClientAfterLoad = () => {
+      if (stopping || entry.initialSyncPending || entry.cdp.closed) return;
+      if (entry.recheckTimer) clearTimeout(entry.recheckTimer);
+      entry.recheckTimer = setTimeout(() => {
+        entry.recheckTimer = null;
+        if (stopping || entry.cdp.closed || !loadConfig().enabled) return;
+        void evalInSessionMain(entry, 'Boolean(window.__agyPromptSpark?.instance)', 2500)
+          .then((alive) => {
+            if (alive === false && !stopping && !entry.cdp.closed) {
+              log(`Reload recovery: re-injecting client on target=${target.id}`);
+              return syncSessionClientState(entry);
+            }
+          })
+          .catch(() => {});
+      }, 120);
+      entry.recheckTimer.unref?.();
+    };
+    cdp.on('Page.domContentEventFired', verifyClientAfterLoad);
+    cdp.on('Page.loadEventFired', verifyClientAfterLoad);
 
     cdp.on('Runtime.bindingCalled', (params) => {
       if (params?.name !== BINDING_NAME || typeof params.payload !== 'string') return;
@@ -745,6 +796,11 @@ function handleDestroyedTarget(targetId) {
   if (!id) return;
   const existing = sessions.get(id);
   if (existing) {
+    existing.destroyedByTargetEvent = true;
+    if (existing.recheckTimer) {
+      clearTimeout(existing.recheckTimer);
+      existing.recheckTimer = null;
+    }
     sessions.delete(id);
     abortInflightForTarget(id, 'target_destroyed');
     existing.cdp.close();
@@ -876,6 +932,7 @@ function setupWatchers() {
           for (const entry of sessions.values()) {
             await syncSessionClientState(entry).catch(() => {});
           }
+          scheduleIdleMemoryTrim();
           log('Hot-reloaded client.js across active sessions.');
         }, 180);
         clientWatchTimer.unref?.();
@@ -896,7 +953,7 @@ function setupWatchers() {
             } else {
               await evalInSessionMain(
                 entry,
-                '(window.__agyPromptSpark?.instance || window.__agyPromptSparkInstance)?.refreshConfig?.()',
+                'window.__agyPromptSpark?.instance?.refreshConfig?.()',
                 4000
               ).catch(() => {});
             }
@@ -947,6 +1004,8 @@ async function shutdown(preserveUi = false) {
   if (fallbackScanTimer) { clearInterval(fallbackScanTimer); fallbackScanTimer = null; }
   if (clientWatchTimer) { clearTimeout(clientWatchTimer); clientWatchTimer = null; }
   if (configWatchTimer) { clearTimeout(configWatchTimer); configWatchTimer = null; }
+  if (idleTrimTimer) { clearTimeout(idleTrimTimer); idleTrimTimer = null; }
+  cachedClientSource = '';
   try { dirWatcher?.close(); } catch {}
 
   for (const item of inflight.values()) {
@@ -998,7 +1057,6 @@ async function main() {
   pipeLock = lock;
   writeDiagnosticPidFile(lock);
   hardenSecretFilePermissions(CONFIG_FILE);
-  loadClientSourceFromDisk();
 
   // 所有操作系统终止信号一律卸载前端 UI (preserveUi = false)，彻底杜绝禁用插件后残留幽灵 UI
   for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGBREAK']) {

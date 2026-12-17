@@ -282,3 +282,171 @@ test('F-02 & F-05 & F-18: 主 Frame 执行上下文鉴权、Target 过滤与级�
   assert.equal(map.has('r1'), false);
   assert.equal(map.has('r2'), true);
 });
+
+test('v2.3.1 & v2.4.0 Compact Compositor & Heap Discipline: 零强制回流、零离屏模糊、根委托过渡与紧凑 V8 堆', () => {
+  const rootDir = path.join(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')), '..');
+  const clientSrc = fs.readFileSync(path.join(rootDir, 'client.js'), 'utf8');
+  assert.ok(clientSrc.includes("CLIENT_VERSION = '3.3.1'"));
+  assert.ok(!clientSrc.includes('ps-btn-wrap'), 'Redundant .ps-btn-wrap wrapper should be removed');
+  assert.ok(!clientSrc.includes('ps-status-anchor'), 'Redundant .ps-status-anchor node should be removed');
+  assert.ok(!clientSrc.includes('offsetHeight'), 'Should eliminate synchronous offsetHeight forced reflow');
+  assert.ok(!clientSrc.includes('offsetWidth'), 'Should eliminate synchronous offsetWidth forced reflow');
+  assert.ok(!clientSrc.includes('backdrop-filter'), 'Should eliminate offscreen backdrop-filter GPU pass');
+  assert.ok(!clientSrc.includes('transition: all'), 'Should eliminate broad transition: all');
+  const hostCssBlock = clientSrc.match(/:host\s*\{([^}]*)\}/)?.[1] || '';
+  assert.ok(hostCssBlock.includes('contain: size style'), '0x0 :host must use size/style containment without layout/paint so fixed children stay viewport-anchored');
+  assert.ok(!/contain:[^;]*(?:layout|paint)/.test(hostCssBlock), '0x0 :host must never trap position:fixed containing block');
+  assert.ok(clientSrc.includes('contain: layout paint style'), 'Panel should isolate layout/paint/style');
+  assert.ok(clientSrc.includes('cloneCachedSvg'), 'SVG icons should clone cached prototype nodes');
+  assert.ok(clientSrc.includes("panel.addEventListener('click'"), 'Panel should use root event delegation');
+  assert.ok(clientSrc.includes('panel.replaceChildren()'), 'closePanel should release panel child DOM nodes');
+  assert.ok(clientSrc.includes('onScrollScoped'), 'Scroll listener should short-circuit unrelated containers');
+
+  const sidecarCfg = JSON.parse(fs.readFileSync(path.join(rootDir, 'sidecars', 'daemon', 'sidecar.json'), 'utf8'));
+  assert.ok(sidecarCfg.args.includes('--max-old-space-size=32'), 'Sidecar should cap V8 old space');
+  assert.ok(sidecarCfg.args.includes('--max-semi-space-size=2'), 'Sidecar should cap V8 semi space');
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-spark-overwrite-'));
+  const cfgPath = path.join(tmpDir, 'config.json');
+  try {
+    saveConfig({ presetId: 'workbuddy' }, cfgPath);
+    saveConfig({ presetId: 'debug' }, cfgPath);
+    const leftovers = fs.readdirSync(tmpDir).filter((n) => n.endsWith('.tmp'));
+    assert.equal(leftovers.length, 0, 'No .tmp files should remain after atomic overwrite');
+    assert.equal(loadConfig(cfgPath).presetId, 'debug');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('v2.4.1 Regression: Ctrl+R document_start (document.body === null) 零崩溃引导与 DOMContentLoaded 自动挂载', () => {
+  const rootDir = path.join(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')), '..');
+  const clientSrc = fs.readFileSync(path.join(rootDir, 'client.js'), 'utf8');
+
+  const winListeners = new Map();
+  const docListeners = new Map();
+  const makeNode = (tag) => {
+    const attrs = new Map();
+    const children = [];
+    const node = {
+      nodeType: 1,
+      tagName: String(tag || 'DIV').toUpperCase(),
+      id: '',
+      className: '',
+      hidden: false,
+      style: { setProperty() {}, cssText: '' },
+      children,
+      childNodes: children,
+      parentElement: null,
+      isConnected: false,
+      setAttribute(k, v) {
+        attrs.set(k, String(v));
+        if (k === 'id') this.id = String(v);
+      },
+      getAttribute(k) { return attrs.get(k) ?? null; },
+      removeAttribute(k) { attrs.delete(k); },
+      appendChild(ch) {
+        ch.parentElement = this;
+        ch.isConnected = this.isConnected;
+        children.push(ch);
+        return ch;
+      },
+      append(...list) { for (const x of list) if (typeof x === 'object' && x) this.appendChild(x); },
+      replaceChildren(...list) { children.length = 0; this.append(...list); },
+      remove() { this.isConnected = false; this.parentElement = null; },
+      addEventListener() {},
+      removeEventListener() {},
+      querySelector() { return null; },
+      querySelectorAll() { return []; },
+      attachShadow() {
+        const sr = makeNode('#shadow-root');
+        sr.activeElement = null;
+        return sr;
+      },
+      cloneNode() { return makeNode(this.tagName); },
+      getBoundingClientRect() { return { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 }; },
+    };
+    return node;
+  };
+
+  const fakeDoc = {
+    readyState: 'loading',
+    hidden: false,
+    documentElement: null, // 模拟极端早期 document_start: 连 documentElement 与 body 均未就绪
+    body: null,
+    activeElement: null,
+    createElement: (t) => makeNode(t),
+    createElementNS: (_ns, t) => makeNode(t),
+    createTextNode: (txt) => ({ nodeType: 3, nodeValue: txt }),
+    getElementById: () => null,
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    elementsFromPoint: () => [],
+    addEventListener(type, fn) {
+      if (!docListeners.has(type)) docListeners.set(type, []);
+      docListeners.get(type).push(fn);
+    },
+    removeEventListener() {},
+  };
+
+  const fakeWin = {
+    document: fakeDoc,
+    innerWidth: 1280,
+    innerHeight: 900,
+    getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1', gap: '0px', columnGap: '0px' }),
+    requestAnimationFrame: () => 1,
+    MutationObserver: class { observe() {} disconnect() {} },
+    ResizeObserver: class { observe() {} disconnect() {} },
+    addEventListener(type, fn) {
+      if (!winListeners.has(type)) winListeners.set(type, []);
+      winListeners.get(type).push(fn);
+    },
+    removeEventListener() {},
+    setTimeout,
+    clearTimeout,
+    setInterval,
+    clearInterval,
+  };
+  fakeWin.window = fakeWin;
+  fakeWin.top = fakeWin;
+  fakeWin.globalThis = fakeWin;
+
+  const runner = new Function(
+    'window',
+    'document',
+    'globalThis',
+    'MutationObserver',
+    'ResizeObserver',
+    'getComputedStyle',
+    'requestAnimationFrame',
+    clientSrc
+  );
+
+  // 1) 在 document.body === null 阶段执行不得抛出任何异常，且全局实例立即就绪
+  runner(
+    fakeWin,
+    fakeDoc,
+    fakeWin,
+    fakeWin.MutationObserver,
+    fakeWin.ResizeObserver,
+    fakeWin.getComputedStyle,
+    fakeWin.requestAnimationFrame
+  );
+  assert.equal(fakeWin.__agyPromptSpark?.version, '3.3.1');
+
+  try {
+    // 2) 模拟 HTML 解析完成生成 html/body 并派发 DOMContentLoaded
+    fakeDoc.documentElement = makeNode('html');
+    fakeDoc.documentElement.isConnected = true;
+    fakeDoc.body = makeNode('body');
+    fakeDoc.body.isConnected = true;
+    fakeDoc.readyState = 'interactive';
+
+    for (const fn of winListeners.get('DOMContentLoaded') || []) fn();
+
+    assert.equal(fakeDoc.body.children.length, 1, 'Host element must auto-mount onto document.body on DOMContentLoaded');
+    assert.equal(fakeDoc.body.children[0].id, 'agy-prompt-spark-overlay-host');
+  } finally {
+    fakeWin.__agyPromptSpark?.instance?.destroy?.();
+  }
+});

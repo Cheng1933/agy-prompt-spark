@@ -171,9 +171,10 @@ export function saveConfig(nextCfg, configFile = CONFIG_FILE) {
   fs.mkdirSync(dir, { recursive: true });
   const tmp = path.join(dir, `.config.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`);
   fs.writeFileSync(tmp, JSON.stringify(norm, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 });
-  hardenSecretFilePermissions(tmp);
+  // shortcut: 同卷 NTFS renameSync 原生保留 tmp 的显式无继承 DACL，省去二次派生 icacls.exe 子进程；跨卷迁移时回退二次硬化
+  const hardenedTmp = hardenSecretFilePermissions(tmp);
   fs.renameSync(tmp, key);
-  hardenSecretFilePermissions(key);
+  if (!hardenedTmp) hardenSecretFilePermissions(key);
   try {
     const st = fs.statSync(key);
     fileCaches.set(key, { mtimeMs: st.mtimeMs, size: st.size, data: norm });

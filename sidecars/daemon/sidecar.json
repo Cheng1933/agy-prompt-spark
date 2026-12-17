@@ -1,6 +1,9 @@
 {
   "command": "node",
   "args": [
+    "--max-old-space-size=32",
+    "--max-semi-space-size=2",
+    "--expose-gc",
     "../../daemon.mjs"
   ],
   "restart_policy": "always",
