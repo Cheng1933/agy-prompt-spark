@@ -36,8 +36,24 @@
    ```bash
    git clone https://github.com/Cheng1933/agy-prompt-spark.git ~/.gemini/config/plugins/agy-prompt-spark
    ```
-   *(Windows 默认路径：`C:\Users\Admin\.gemini\config\plugins\agy-prompt-spark`)*
+   *(Windows 默认路径：`%USERPROFILE%\.gemini\config\plugins\agy-prompt-spark`)*
 2. 在 Antigravity IDE 插件管理器中启用 **Prompt Spark**，插件会自动拉起紧凑堆 Sidecar 守护进程（`daemon.mjs`，限制堆上限 `32 MB`），零轮询自动挂载到 IDE 聊天输入框。
+
+#### 零成本上手：使用 Google AI Studio 免费 API（推荐）
+Prompt Spark 的提示词增强对推理成本极低，**直接用 Google AI Studio 的免费层额度即可流畅日常使用**，无需额外购买付费中转或订阅：
+
+1. **获取免费 API Key**：打开 [Google AI Studio API Keys](https://aistudio.google.com/apikey)，登录 Google 账号后点击 **Create API key** 生成密钥（免费层开箱即用；如果你有 Google 开发者赠金或付费层，同样共用此 Key）。
+2. **在插件面板中填入配置**：
+   - **右键点击**输入框内的双星图标打开设置面板；
+   - 选择或新建供应商（名称可填 `Google AI Studio`），**协议**选择 `Gemini`；
+   - **Base URL** 留空即可（自动使用官方地址 `https://generativelanguage.googleapis.com`；如在受限网络下使用自建反代，可填入反代地址）；
+   - 粘贴刚生成的 **API Key** 并保存（密钥会自动以 NTFS 独占 ACL / `chmod 0600` 仅限本机当前用户可读）。
+3. **拉取模型与选型建议**：
+   - 在面板点击 **拉取模型** 后，点一下 **测速**，插件会对所有候选模型并发测速并标出实测延迟；
+   - **极速日常（免费额度最宽松）**：优先选 `gemini-2.5-flash-lite` 或 `gemini-flash-lite-latest`（Prompt Spark 会自动为 Lite 模型启用 Few-Shot 质量锚定调优，避免敷衍改写）；
+   - **质量均衡主力**：优先选 `gemini-2.5-flash` 或 `gemini-flash-latest`；
+   - **复杂架构/长草稿**：可临时切换 `gemini-2.5-pro` 或 `gemini-pro-latest`。
+4. **免费层小贴士**：Google AI Studio 免费层存在每分钟/每日请求配额（RPM/RPD），若高频使用偶发 `429` 限流提示，切到 `flash-lite` 或稍等片刻即可恢复；当然你也可以随时在面板里添加 OpenAI / Anthropic 或任意 OpenAI-Compatible 渠道作为备用。
 
 #### 日常操作
 - **一键增强**：在聊天输入框中写下简短草稿（例如：`帮我优化一下登录页样式，别动浅色主题`），点击输入框内的 **双星图标**，或直接按下快捷键 **`Alt + Shift + E`**。
