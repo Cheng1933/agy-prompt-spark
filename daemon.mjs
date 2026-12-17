@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Prompt Spark v2.4.1 — 零轮询事件驱动紧凑堆 CDP 守护进程（命名管道单实例锁 + 顶层主 Frame 强鉴权 + Ctrl+R 导航自愈 + 空闲缓冲自动回收）
+// Prompt Spark v2.4.2 — 零轮询事件驱动紧凑堆 CDP 守护进程（命名管道单实例锁 + 顶层主 Frame 强鉴权 + Ctrl+R 导航自愈 + 空闲缓冲自动回收）
 import fs from 'node:fs';
 import module from 'node:module';
 import os from 'node:os';
@@ -33,7 +33,7 @@ const PID_FILE = path.join(PLUGIN_DIR, '.daemon.pid');
 const LOG_FILE = path.join(PLUGIN_DIR, 'daemon.log');
 const LOG_ROTATE_BYTES = 256 * 1024;
 export const BINDING_NAME = '__agyPromptSparkRpc';
-export const DAEMON_VERSION = '2.4.1';
+export const DAEMON_VERSION = '2.4.2';
 
 // ==================== 异步批量滚动日志（零热路径阻塞，保留 .1 历史归档） ====================
 let logDirReady = false;

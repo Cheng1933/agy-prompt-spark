@@ -3,7 +3,7 @@
 > **WorkBuddy 风格提示词增强引擎与零冲突 Antigravity IDE 插件** — 把随手写下的简短、口语化草稿，一键升维为上下文完整、约束清晰、自带验收标准的生产级高质量提示词，同时支持人类交互点击与 Agent 编程式自动消费。
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
-[![Version](https://img.shields.io/badge/Version-v2.4.1-emerald.svg)](https://github.com/Cheng1933/agy-prompt-spark/releases)
+[![Version](https://img.shields.io/badge/Version-v2.4.2-emerald.svg)](https://github.com/Cheng1933/agy-prompt-spark/releases)
 [![Runtime](https://img.shields.io/badge/Node.js-ESM%20%7C%20Zero--Dep-339933.svg)](./package.json)
 
 ---

@@ -553,14 +553,13 @@
 :host {
   all: initial;
   position: fixed;
-  top: 0;
-  left: 0;
-  width: 0;
-  height: 0;
+  inset: 0;
+  width: 100%;
+  height: 100%;
   overflow: visible;
-  z-index: 80;
+  z-index: 2147483000;
   pointer-events: none;
-  /* 严禁在 0x0 :host 上加 layout/paint containment，否则会劫持 position:fixed 子面板的视口包含块导致 bottom 偏移飞出屏幕顶端 */
+  /* 铺满视口且 pointer-events:none，既避免 0x0 宿主导致 Chromium 帧间 Cursor Hit-Test 穿透闪烁，又不拦截页面点击；严禁加 layout/paint containment */
   contain: size style;
   font-family: "Google Sans Flex", "Google Sans", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei UI", sans-serif;
   -webkit-font-smoothing: antialiased;
@@ -727,8 +726,8 @@
   50% { opacity: 1; }
 }
 @keyframes psEnter {
-  from { opacity: 0; transform: translate3d(var(--ps-px, 0px), 4px, 0) scale(0.985); }
-  to { opacity: 1; transform: translate3d(var(--ps-px, 0px), 0, 0) scale(1); }
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: none; }
 }
 
 /* 顶部空间解耦浮标（支持近右视口自动右对齐防裁剪） */
@@ -879,7 +878,7 @@
 /* ==================== 右键分段精致浮层（全视口高度自钳制 + Containment 硬隔离） ==================== */
 .ps-panel {
   position: fixed;
-  left: 0;
+  left: var(--ps-px, 12px);
   bottom: 12px;
   width: 308px;
   max-width: calc(100vw - 24px);
@@ -896,8 +895,10 @@
   display: flex;
   flex-direction: column;
   contain: layout paint style;
-  transform: translate3d(var(--ps-px, 12px), 0, 0);
-  animation: psEnter 0.15s cubic-bezier(0.22, 1, 0.36, 1) both;
+  isolation: isolate;
+  cursor: default;
+  user-select: none;
+  animation: psEnter 0.14s cubic-bezier(0.22, 1, 0.36, 1);
   z-index: 12;
 }
 
@@ -1006,10 +1007,13 @@
   text-align: left;
   position: relative;
   outline: none;
-  transition: background-color 0.13s ease, border-color 0.13s ease, transform 0.1s ease;
+  transition: background-color 0.13s ease, border-color 0.13s ease;
 }
 .ps-item:hover {
   background: var(--ps-bg-hover);
+}
+.ps-item > * {
+  pointer-events: none;
 }
 .ps-item:active {
   transform: scale(0.985);
@@ -1227,6 +1231,10 @@
 .ps-input:focus, .ps-select:focus, .ps-textarea:focus {
   border-color: var(--ps-accent);
   box-shadow: 0 0 0 2px var(--ps-accent-ring);
+}
+.ps-input, .ps-textarea {
+  user-select: text;
+  cursor: text;
 }
 .ps-textarea {
   min-height: 82px;
@@ -1552,6 +1560,9 @@
     lastTipSig: '',
     lastAnchorLeft: -1,
     lastAnchorTop: -1,
+    lastPanelLeft: -1,
+    lastPanelBottom: -1,
+    lastPanelMaxH: '',
   };
 
   function hasActiveUndo() {
@@ -1800,9 +1811,19 @@
     const margin = 12;
     const left = Math.round(Math.max(margin, Math.min(window.innerWidth - pw - margin, btnRightX - pw + 10)));
     const bottom = Math.max(margin, Math.min(window.innerHeight - 160, Math.round(window.innerHeight - btnTopY + 10)));
-    panel.style.setProperty('--ps-px', `${left}px`);
-    panel.style.bottom = `${bottom}px`;
-    panel.style.maxHeight = `min(468px, calc(100vh - ${bottom + margin}px))`;
+    const maxH = `min(468px, calc(100vh - ${bottom + margin}px))`;
+    if (left !== state.lastPanelLeft) {
+      state.lastPanelLeft = left;
+      panel.style.setProperty('--ps-px', `${left}px`);
+    }
+    if (bottom !== state.lastPanelBottom) {
+      state.lastPanelBottom = bottom;
+      panel.style.bottom = `${bottom}px`;
+    }
+    if (maxH !== state.lastPanelMaxH) {
+      state.lastPanelMaxH = maxH;
+      panel.style.maxHeight = maxH;
+    }
   }
 
   function syncPosition(forceFullCheck = false) {
@@ -2315,14 +2336,10 @@
     if (isLocked) row.setAttribute('data-locked', '1');
     else row.removeAttribute('data-locked');
 
-    if (entry?.status === 'ok') {
-      row.title = `${model} · 连通正常 ${(Number(entry.latencyMs || 0) / 1000).toFixed(2)}s`;
-    } else if (entry?.status === 'err') {
-      row.title = `${model} · ${entry.error || '连接失败'}`;
-    } else if (entry?.status === 'testing') {
-      row.title = `${model} · 正在测速…`;
+    if (entry?.status === 'err' && entry.error) {
+      row.title = `${model} · ${entry.error}`;
     } else {
-      row.title = MODEL_HINTS[model] ? `${model} · ${MODEL_HINTS[model]}` : model;
+      row.removeAttribute('title');
     }
 
     const right = row.querySelector('.ps-item-right');
