@@ -1,10 +1,22 @@
 {
   "name": "agy-prompt-spark",
   "version": "2.4.1",
-  "private": true,
+  "license": "MIT",
   "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Cheng1933/agy-prompt-spark.git"
+  },
+  "keywords": [
+    "antigravity",
+    "prompt-engineering",
+    "prompt-enhancer",
+    "workbuddy",
+    "llm",
+    "coding-agent"
+  ],
   "scripts": {
     "test": "node --test tests/core.test.mjs"
   },
-  "description": "WorkBuddy-style prompt enhancer for Antigravity"
+  "description": "WorkBuddy-style prompt enhancer for Antigravity IDE and AI Agents"
 }
