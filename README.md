@@ -7,6 +7,10 @@
 [![Version](https://img.shields.io/badge/Version-v2.4.2-emerald.svg)](https://github.com/Cheng1933/agy-prompt-spark/releases)
 [![Runtime](https://img.shields.io/badge/Node.js-22%2B%20%7C%20Zero--Dep-339933.svg)](./package.json)
 
+<p align="center">
+  <img src="./assets/demo.gif" alt="Prompt Spark 一键提示词增强与多模型并发测速演示" width="760" />
+</p>
+
 ---
 
 ## 🎯 3 秒看懂：它能把草稿变成什么样？
