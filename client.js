@@ -1,4 +1,4 @@
-// Prompt Spark v3.3.1 — WorkBuddy 原版高 PPI 非等边双星 / 纯 GPU 合成管线 / 根级委托零重建过渡与三层景深 UI 内核
+// Prompt Spark v3.3.2 — WorkBuddy 原版高 PPI 非等边双星 / 纯 GPU 合成管线 / 根级委托零重建过渡与三层景深 UI 内核
 (function (root) {
   'use strict';
   const G = root || (typeof globalThis !== 'undefined' ? globalThis : typeof window !== 'undefined' ? window : null);
@@ -17,7 +17,7 @@
     try { delete G[legacyKey]; } catch {}
   }
 
-  const CLIENT_VERSION = '3.3.1';
+  const CLIENT_VERSION = '3.3.2';
   const BINDING_NAME = '__agyPromptSparkRpc';
   const HOST_ID = 'agy-prompt-spark-overlay-host';
   const SLOT_ATTR = 'data-agy-spark-slot';
@@ -385,7 +385,30 @@
     return cluster[0] || rightmost;
   }
 
-  function findActiveComposer() {
+  function captureConversationFingerprint(ed, box) {
+    const url = T(() => String(G.location?.href || '')) || '';
+    const cascadeId =
+      T(() => ed?.closest?.('[data-cascade-id]')?.getAttribute('data-cascade-id')) ||
+      T(() => ed?.closest?.('[data-conversation-id]')?.getAttribute('data-conversation-id')) ||
+      '';
+    const activeNav =
+      T(() => document.querySelector('[aria-current="page"], [data-active="true"], [data-selected="true"]')?.textContent?.trim()?.slice(0, 80)) || '';
+    const recentTail = cascadeId
+      ? ''
+      : (T(() => collectRecentContext(box, 1).recentContext[0]?.text?.slice(0, 80)) || '');
+    return { url, cascadeId, activeNav, recentTail };
+  }
+
+  function isConversationSwitched(originFp, currentFp) {
+    if (!originFp || !currentFp) return false;
+    if (originFp.url && currentFp.url && originFp.url !== currentFp.url) return true;
+    if ((originFp.cascadeId || currentFp.cascadeId) && originFp.cascadeId !== currentFp.cascadeId) return true;
+    if ((originFp.activeNav || currentFp.activeNav) && originFp.activeNav !== currentFp.activeNav) return true;
+    if ((originFp.recentTail || currentFp.recentTail) && originFp.recentTail !== currentFp.recentTail) return true;
+    return false;
+  }
+
+  function findActiveComposer(preferredEd = null) {
     const editors = [
       ...document.querySelectorAll(
         '[contenteditable="true"][data-lexical-editor="true"], [contenteditable="true"][role="textbox"], .surface-composer-card textarea'
@@ -393,8 +416,17 @@
     ].filter(isVisible);
     if (!editors.length) return null;
     const ae = document.activeElement;
-    const ed = editors.find((e) => e === ae || e.contains(ae))
-      || editors.sort((a, b) => b.getBoundingClientRect().top - a.getBoundingClientRect().top)[0];
+    const focusedEd = editors.find((e) => e === ae || e.contains(ae));
+    const stickyEd = preferredEd && editors.includes(preferredEd) ? preferredEd : null;
+    const ed = focusedEd
+      || stickyEd
+      || editors.sort((a, b) => {
+        const ra = a.getBoundingClientRect();
+        const rb = b.getBoundingClientRect();
+        // 优先选择主对话区的宽输入框，避免被右侧窄侧边栏（如子 Agent 面板）的输入框劫持
+        if (Math.abs(rb.width - ra.width) > 40) return rb.width - ra.width;
+        return rb.top - ra.top;
+      })[0];
     let box = ed.closest('[data-testid="agent-input-box"], .surface-composer-card, .surface-composer');
     if (!box) {
       box = ed;
@@ -1537,6 +1569,7 @@
     config: null,
     composer: null,
     runningReqId: '',
+    runningOrigin: null,
     progressPhase: '',
     streamChars: 0,
     retryAttempt: 0,
@@ -1799,7 +1832,7 @@
       if (!focusedOtherEditor) return cur;
     }
     const prevEd = cur?.ed || null;
-    const found = findActiveComposer();
+    const found = findActiveComposer(prevEd);
     if (found?.ed !== prevEd) {
       state.hasDraft = hasEditorDraft(found?.ed);
     }
@@ -1896,26 +1929,55 @@
     renderFloatTip();
   }
 
-  async function deliverEnhancedResult(originEd, originSnap, enhanced) {
-    let targetEd = originEd?.isConnected ? originEd : null;
-    if (!targetEd && originSnap?.cascadeId && typeof CSS !== 'undefined' && isFn(CSS.escape)) {
+  async function deliverEnhancedResult(originEd, originSnap, enhanced, originGuard = null) {
+    let blockReason = '';
+    let targetEd = originEd?.isConnected && isVisible(originEd) ? originEd : null;
+
+    if (targetEd && originGuard) {
+      const curFp = captureConversationFingerprint(targetEd, originGuard.box);
+      if (isConversationSwitched(originGuard.convFingerprint, curFp)) {
+        blockReason = 'switched_conversation';
+        targetEd = null;
+      } else {
+        const curTextNorm = normText(readEditor(targetEd)).trim();
+        if (originGuard.editedByUser || (originGuard.rawNorm && curTextNorm !== originGuard.rawNorm)) {
+          blockReason = 'draft_changed';
+          targetEd = null;
+        }
+      }
+    }
+
+    if (!targetEd && !blockReason && originSnap?.cascadeId && typeof CSS !== 'undefined' && isFn(CSS.escape)) {
       const sameCascade = document.querySelector(`[data-cascade-id="${CSS.escape(originSnap.cascadeId)}"]`);
       if (sameCascade) {
         const cur = findActiveComposer();
-        if (cur?.ed && sameCascade.contains(cur.ed)) targetEd = cur.ed;
+        if (cur?.ed && sameCascade.contains(cur.ed)) {
+          const curTextNorm = normText(readEditor(cur.ed)).trim();
+          if (!originGuard?.rawNorm || curTextNorm === originGuard.rawNorm) {
+            targetEd = cur.ed;
+          } else {
+            blockReason = 'draft_changed';
+          }
+        }
       }
     }
+
     if (targetEd) {
       const res = writeEditorResilient(targetEd, enhanced);
       if (res.written) return { ok: true, ed: targetEd, method: res.method };
     }
     const copied = await copyTextFallback(enhanced);
     if (copied) {
-      showNotice('done', '已增强并复制到剪贴板 · Ctrl+V 粘贴', 4200);
-      return { ok: false, copiedToClipboard: true };
+      const msg = blockReason === 'switched_conversation'
+        ? '对话已切换，增强结果已复制到剪贴板 · Ctrl+V 粘贴'
+        : blockReason === 'draft_changed'
+          ? '输入框内容已变更，增强结果已复制到剪贴板 · Ctrl+V 粘贴'
+          : '已增强并复制到剪贴板 · Ctrl+V 粘贴';
+      showNotice('done', msg, 4200);
+      return { ok: false, copiedToClipboard: true, reason: blockReason || 'fallback_clipboard' };
     }
     showNotice('err', '会话已切换且写回受阻，请切回原输入框重试', 4200);
-    return { ok: false, copiedToClipboard: false };
+    return { ok: false, copiedToClipboard: false, reason: blockReason || 'write_blocked' };
   }
 
   async function triggerEnhance(opts = {}) {
@@ -1923,6 +1985,7 @@
     if (state.runningReqId) {
       const idToCancel = state.runningReqId;
       state.runningReqId = '';
+      state.runningOrigin = null;
       state.progressPhase = '';
       state.streamChars = 0;
       state.retryAttempt = 0;
@@ -1937,7 +2000,10 @@
       return;
     }
 
-    const comp = findActiveComposer();
+    // 优先锁定按钮当前附着的输入框，防止多输入框（如侧边栏）场景点击瞬间跳槽
+    const comp = (state.composer?.ed?.isConnected && isVisible(state.composer.ed))
+      ? state.composer
+      : findActiveComposer(state.composer?.ed || null);
     state.composer = comp;
     if (!comp?.ed) return;
 
@@ -1950,9 +2016,19 @@
     }
 
     const originSnap = snapshotEditorState(comp.ed);
+    const originGuard = {
+      reqId: '',
+      ed: comp.ed,
+      box: comp.box,
+      rawNorm: normText(rawText).trim(),
+      convFingerprint: captureConversationFingerprint(comp.ed, comp.box),
+      editedByUser: false,
+    };
     clearNotice();
     const reqId = `spk_${Date.now()}_${++rpcSeq}`;
+    originGuard.reqId = reqId;
     state.runningReqId = reqId;
+    state.runningOrigin = originGuard;
     state.progressPhase = 'connecting';
     state.streamChars = 0;
     state.retryAttempt = 0;
@@ -1973,6 +2049,7 @@
 
     if (state.runningReqId !== reqId) return;
     state.runningReqId = '';
+    state.runningOrigin = null;
     state.progressPhase = '';
     state.streamChars = 0;
     state.retryAttempt = 0;
@@ -1997,7 +2074,7 @@
       return;
     }
 
-    const delivery = await deliverEnhancedResult(comp.ed, originSnap, enhanced);
+    const delivery = await deliverEnhancedResult(comp.ed, originSnap, enhanced, originGuard);
     if (!delivery.ok) {
       syncButtonVisual();
       return;
@@ -3029,6 +3106,13 @@
     }
   });
 
+  const keepEditorFocusOnBtnDown = (ev) => {
+    // 阻止按下双星按钮时抢走当前输入框焦点，避免打开侧边栏时因失焦瞬移到侧边栏且丢失点击
+    ev.preventDefault();
+  };
+  sparkBtn.addEventListener('pointerdown', keepEditorFocusOnBtnDown);
+  sparkBtn.addEventListener('mousedown', keepEditorFocusOnBtnDown);
+
   sparkBtn.addEventListener('click', (ev) => {
     ev.preventDefault();
     ev.stopPropagation();
@@ -3081,11 +3165,15 @@
     }
   };
 
+  function isEventInsideOwnUi(ev) {
+    if (!ev) return false;
+    const path = isFn(ev.composedPath) ? ev.composedPath() : [];
+    return ev.target === host || path.includes(host) || path.includes(panel) || path.includes(sparkBtn);
+  }
+
   const onPointerDown = (ev) => {
     if (!state.panelOpen) return;
-    const path = isFn(ev.composedPath) ? ev.composedPath() : [];
-    const insideHost = ev.target === host || path.includes(host) || path.includes(panel) || path.includes(sparkBtn);
-    if (!insideHost) closePanel();
+    if (!isEventInsideOwnUi(ev)) closePanel();
   };
 
   let rafPending = false;
@@ -3102,12 +3190,15 @@
     });
   };
 
-  const onPointerUp = () => {
+  const onPointerUp = (ev) => {
+    // 点击自身双星按钮或设置面板时不强制重扫，避免多输入框场景瞬移
+    if (isEventInsideOwnUi(ev)) return;
     // 用户点击打开/关闭弹窗或切换会话后，下一帧强制重校验焦点与遮挡态
     scheduleSync(true);
   };
 
-  const onFocusIn = () => {
+  const onFocusIn = (ev) => {
+    if (isEventInsideOwnUi(ev)) return;
     scheduleSync(true);
   };
 
@@ -3129,6 +3220,9 @@
   // 局部 input 监听：仅读 textContent 零回流判空，Monaco 代码编辑器打字 0 几何读取
   const onInputScoped = (ev) => {
     if (state.destroyed || state.dormant) return;
+    if (state.runningOrigin?.ed && (ev.target === state.runningOrigin.ed || state.runningOrigin.ed.contains?.(ev.target))) {
+      if (ev.isTrusted !== false) state.runningOrigin.editedByUser = true;
+    }
     const ed = state.composer?.ed;
     if (!ed || (ev.target !== ed && !ed.contains?.(ev.target))) return;
     state.hasDraft = hasEditorDraft(ed);
@@ -3265,6 +3359,7 @@
     if (state.runningReqId) {
       void rpcCall('cancel', { requestId: state.runningReqId }, 800);
       state.runningReqId = '';
+      state.runningOrigin = null;
     }
     if (state.benchReqId) {
       void rpcCall('cancel', { requestId: state.benchReqId }, 800);

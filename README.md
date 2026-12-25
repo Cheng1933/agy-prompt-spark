@@ -4,7 +4,7 @@
 > 在输入框写几个字，点一下双星图标（或按 `Alt + Shift + E`），1 秒把口语化草稿升维为**上下文完整、约束锁死、自带验收标准**的生产级高质量提示词。
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
-[![Version](https://img.shields.io/badge/Version-v2.4.2-emerald.svg)](https://github.com/Cheng1933/agy-prompt-spark/releases)
+[![Version](https://img.shields.io/badge/Version-v2.4.3-emerald.svg)](https://github.com/Cheng1933/agy-prompt-spark/releases)
 [![Runtime](https://img.shields.io/badge/Node.js-22%2B%20%7C%20Zero--Dep-339933.svg)](./package.json)
 
 <p align="center">
